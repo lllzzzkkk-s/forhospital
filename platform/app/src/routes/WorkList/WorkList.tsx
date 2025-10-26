@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import classnames from 'classnames';
 import PropTypes from 'prop-types';
 import { Link, useNavigate } from 'react-router-dom';
@@ -34,6 +34,7 @@ import {
   Onboarding,
   ScrollArea,
   InvestigationalUseDialog,
+  Button as HeaderActionButton,
 } from '@ohif/ui-next';
 
 import { Types } from '@ohif/ui';
@@ -64,6 +65,84 @@ function WorkList({
   const { t } = useTranslation();
   // ~ Modes
   const [appConfig] = useAppConfig();
+  const pythonRunnerConfig = appConfig?.pythonRunner ?? {};
+  const pythonScriptPath = pythonRunnerConfig.scriptPath || 'resources/sample_script.py';
+  const [pythonRunnerState, setPythonRunnerState] = useState({
+    status: 'idle',
+    message: '',
+  });
+
+  const handleRunPythonScript = useCallback(async () => {
+    setPythonRunnerState({ status: 'running', message: '' });
+
+    try {
+      const response = await fetch('/api/run-python', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scriptPath: pythonScriptPath }),
+      });
+
+      const rawText = await response.text();
+      let payload;
+
+      try {
+        payload = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        payload = rawText;
+      }
+
+      if (!response.ok) {
+        const errorMessage =
+          (typeof payload === 'object' && payload !== null && typeof payload.error === 'string'
+            ? payload.error
+            : null) ||
+          (typeof payload === 'string' && payload.trim().length ? payload.trim() : null) ||
+          'Python 脚本执行失败';
+
+        throw new Error(errorMessage);
+      }
+
+      const scriptPathFromPayload =
+        typeof payload === 'object' && payload !== null && typeof payload.scriptPath === 'string'
+          ? payload.scriptPath
+          : pythonScriptPath;
+
+      const normalizedOutput =
+        typeof payload === 'object' && payload !== null && typeof payload.output === 'string'
+          ? payload.output.trim()
+          : typeof payload === 'string'
+            ? payload.trim()
+            : '';
+
+      setPythonRunnerState({
+        status: 'success',
+        message:
+          normalizedOutput.length > 0
+            ? normalizedOutput
+            : `脚本已执行：${scriptPathFromPayload}`,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : '执行失败';
+      setPythonRunnerState({
+        status: 'error',
+        message: errorMessage,
+      });
+    }
+  }, [pythonScriptPath]);
+
+  const customWhiteLabeling = useMemo(
+    () => ({
+      ...(appConfig.whiteLabeling || {}),
+      createLogoComponentFn: () => (
+        <img
+          src="/assets/custom-logo.png"
+          alt="Logo"
+          className="h-8 w-auto"
+        />
+      ),
+    }),
+    [appConfig.whiteLabeling]
+  );
   // ~ Filters
   const searchParams = useSearchParams();
   const navigate = useNavigate();
@@ -547,8 +626,31 @@ function WorkList({
         isSticky
         menuOptions={menuOptions}
         isReturnEnabled={false}
-        WhiteLabeling={appConfig.whiteLabeling}
+        WhiteLabeling={customWhiteLabeling}
         showPatientInfo={PatientInfoVisibility.DISABLED}
+        Secondary={
+          <div className="flex items-center gap-3">
+            <HeaderActionButton
+              variant="ghost"
+              size="sm"
+              className="border border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white"
+              onClick={handleRunPythonScript}
+              disabled={pythonRunnerState.status === 'running'}
+            >
+              {pythonRunnerState.status === 'running' ? '执行中…' : '运行 Python 脚本'}
+            </HeaderActionButton>
+            {pythonRunnerState.message && (
+              <span
+                className={`max-w-[280px] truncate text-xs ${
+                  pythonRunnerState.status === 'error' ? 'text-red-300' : 'text-emerald-300'
+                }`}
+                title={pythonRunnerState.message}
+              >
+                {pythonRunnerState.message}
+              </span>
+            )}
+          </div>
+        }
       />
       <Onboarding />
       <InvestigationalUseDialog dialogConfiguration={appConfig?.investigationalUseDialog} />

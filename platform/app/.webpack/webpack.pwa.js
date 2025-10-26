@@ -1,6 +1,8 @@
 // https://developers.google.com/web/tools/workbox/guides/codelabs/webpack
 // ~~ WebPack
 const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
 const { merge } = require('webpack-merge');
 const webpack = require('webpack');
 const webpackBase = require('./../../../.webpack/webpack.base.js');
@@ -33,6 +35,135 @@ const writePluginImportFile = require('./writePluginImportsFile.js');
 // const MillionLint = require('@million/lint');
 
 const copyPluginFromExtensions = writePluginImportFile(SRC_DIR, DIST_DIR);
+const REPO_ROOT = path.resolve(__dirname, '../../..');
+const DEFAULT_PYTHON_SCRIPT = 'resources/sample_script.py';
+const PYTHON_EXECUTABLE = process.env.PYTHON_COMMAND || 'python3';
+const REPO_ROOT_WITH_SEP = `${REPO_ROOT}${path.sep}`;
+
+const parseJsonBody = req =>
+  new Promise((resolve, reject) => {
+    let body = '';
+
+    req.on('data', chunk => {
+      body += chunk.toString();
+    });
+
+    req.on('end', () => {
+      if (!body) {
+        resolve({});
+        return;
+      }
+
+      try {
+        resolve(JSON.parse(body));
+      } catch (error) {
+        reject(error);
+      }
+    });
+
+    req.on('error', reject);
+  });
+
+const registerPythonRunnerMiddleware = devServer => {
+  if (!devServer || !devServer.app) {
+    return;
+  }
+
+  const app = devServer.app;
+  if (app.get('pythonRunnerMiddlewareRegistered')) {
+    return;
+  }
+  app.set('pythonRunnerMiddlewareRegistered', true);
+
+  app.post('/api/run-python', async (req, res) => {
+    try {
+      const body = await parseJsonBody(req);
+      const requestedScriptPath =
+        typeof body?.scriptPath === 'string' && body.scriptPath.trim().length
+          ? body.scriptPath.trim()
+          : DEFAULT_PYTHON_SCRIPT;
+
+      const resolvedScriptPath = path.resolve(REPO_ROOT, requestedScriptPath);
+
+      if (
+        resolvedScriptPath !== REPO_ROOT &&
+        !resolvedScriptPath.startsWith(REPO_ROOT_WITH_SEP)
+      ) {
+        res.status(400).json({
+          success: false,
+          error: '脚本路径必须位于仓库目录内。',
+        });
+        return;
+      }
+
+      if (!fs.existsSync(resolvedScriptPath)) {
+        res.status(404).json({
+          success: false,
+          error: `找不到脚本: ${requestedScriptPath}`,
+        });
+        return;
+      }
+
+      const pythonProcess = spawn(PYTHON_EXECUTABLE, [resolvedScriptPath], {
+        cwd: REPO_ROOT,
+        shell: false,
+      });
+
+      let stdout = '';
+      let stderr = '';
+      let responded = false;
+
+      pythonProcess.stdout.on('data', data => {
+        stdout += data.toString();
+      });
+
+      pythonProcess.stderr.on('data', data => {
+        stderr += data.toString();
+      });
+
+      pythonProcess.on('error', error => {
+        if (responded) {
+          return;
+        }
+        responded = true;
+        res.status(500).json({
+          success: false,
+          error: `无法启动 Python 进程：${error.message}`,
+        });
+      });
+
+      pythonProcess.on('close', code => {
+        if (responded) {
+          return;
+        }
+        responded = true;
+
+        if (code === 0) {
+          res.json({
+            success: true,
+            scriptPath: requestedScriptPath,
+            exitCode: code,
+            output: stdout.trim(),
+            errorOutput: stderr.trim(),
+          });
+        } else {
+          res.status(500).json({
+            success: false,
+            scriptPath: requestedScriptPath,
+            exitCode: code,
+            error: stderr.trim() || `Python 脚本以退出码 ${code} 结束`,
+            output: stdout.trim(),
+          });
+        }
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : '执行失败',
+      });
+    }
+  });
+};
 
 const setHeaders = (res, path) => {
   if (path.indexOf('.gz') !== -1) {
@@ -187,8 +318,15 @@ module.exports = (env, argv) => {
         disableDotRule: true,
         index: PUBLIC_URL + 'index.html',
       },
+      onBeforeSetupMiddleware: devServerInstance => {
+        registerPythonRunnerMiddleware(devServerInstance);
+      },
       devMiddleware: {
         writeToDisk: true,
+      },
+      setupMiddlewares: (middlewares, devServerInstance) => {
+        registerPythonRunnerMiddleware(devServerInstance);
+        return middlewares;
       },
     },
   });

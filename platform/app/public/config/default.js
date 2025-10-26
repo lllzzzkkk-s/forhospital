@@ -18,6 +18,10 @@ window.config = {
   strictZSpacingForVolumeViewport: true,
   groupEnabledModesFirst: true,
   allowMultiSelectExport: false,
+  pythonRunner: {
+    // 修改为你的 Python 脚本路径（相对于仓库根目录）
+    scriptPath: 'resources/sample_script.py',
+  },
   maxNumRequests: {
     interaction: 100,
     thumbnail: 75,
